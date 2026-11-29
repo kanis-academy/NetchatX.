@@ -7,19 +7,31 @@ on:
 
 jobs:
   build-apk:
-    name: Compiler APK Android
+    permissions:
+      contents: write
+    name: Compiler l'APK Android
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Recuperer le code
+      - name: Récupérer le code
         uses: actions/checkout@v4
 
-      - name: Preparer le projet
+      - name: Préparer le projet
         run: |
           if [ ! -f package.json ]; then
-            unzip -oq *.zip
+            z=$(ls -1 *.zip 2>/dev/null | sort -V | tail -n1)
+            if [ -n "$z" ]; then unzip -oq "$z" -d _projet; fi
+            p=$(find . -maxdepth 4 -name package.json -not -path '*/node_modules/*' | head -n1)
+            test -n "$p" || { echo "ERREUR : package.json introuvable."; exit 1; }
+            shopt -s dotglob
+            cp -r "$(dirname "$p")"/* .
           fi
           test -f www/index.html
+
+      - name: Numéro de version automatique (mise à jour dans l'appli)
+        run: |
+          sed -i "s/const APP_VC=[0-9]*;/const APP_VC=${{ github.run_number }};/; s#const GH_REPO=\"[^\"]*\";#const GH_REPO=\"${{ github.repository }}\";#" www/index.html
+          grep -n "const APP_VC\|const GH_REPO" www/index.html
 
       - uses: actions/setup-node@v4
         with:
@@ -32,43 +44,54 @@ jobs:
 
       - uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-35 build-tools;35.0.0
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Verifier la configuration
+      - name: Vérifier la configuration
         run: |
-          grep -q supabase.co www/index.html
+          grep -q "supabase.co" www/index.html || { echo "URL Supabase absente de www/index.html"; exit 1; }
+          if grep -rn "sb_secret_" www/; then echo "Clé secrète trouvée dans www/"; exit 1; fi
           test -f resources/android-icons/mipmap-xxxhdpi/ic_launcher.png
+          grep -q "com.netchatx.app" firebase/google-services.json || { echo "firebase/google-services.json manquant ou incorrect"; exit 1; }
 
-      - name: Installer les dependances
+      - name: Installer les dépendances
         run: npm install
 
-      - name: Copier supabase.js
+      - name: Copier supabase.js dans l'application
         run: |
           npm run vendor
           test -f www/js/vendor/supabase.js
 
-      - name: Creer le projet Android
+      - name: Créer le projet Android
         run: npx cap add android
 
-      - name: Permissions camera micro et icone
+      - name: Permissions caméra/micro et icône
         run: node scripts/patch-android.js
 
-      - name: Synchroniser
+      - name: Synchroniser le site avec Android
         run: npx cap sync android
 
-      - name: Compiler APK
+      - name: Compiler l'APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
-      - name: Renommer APK
+      - name: Renommer l'APK
         run: cp android/app/build/outputs/apk/debug/app-debug.apk NetchatX.apk
 
-      - name: Publier APK
+      - name: Publier l'APK
         uses: actions/upload-artifact@v4
         with:
           name: NetchatX-APK
           path: NetchatX.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publier une version (lien de téléchargement direct)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: NetchatX ${{ github.run_number }}
+          files: NetchatX.apk
+          body: Nouvelle version de NetchatX disponible.
+          make_latest: true
